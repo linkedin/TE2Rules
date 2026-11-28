@@ -1,0 +1,16 @@
+# Pinned runtime dependencies of te2rules (tested with Python 3.11 and 3.12).
+# The supported version ranges live in setup.cfg (install_requires); this file
+# pins one known-good set for reproducible environments.
+cloudpickle==3.1.3
+joblib==1.6.0
+numpy==1.26.4
+pandas==2.1.4
+python-dateutil==4.0.0
+pytz==2026.6
+scikit-learn==1.3.2
+scipy==1.11.4
+six==1.17.0
+threadpoolctl==3.8.0
+tqdm==4.70.1
+tzdata==2026.6
+xgboost==1.7.6

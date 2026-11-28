@@ -17,6 +17,35 @@ TE2Rules package is available on PyPI and can be installed with pip:
 pip install te2rules
 ```
 
+## Development setup
+
+You need git and Python 3.11 or 3.12 (from your package manager, python.org, pyenv or uv). On Debian and Ubuntu, also install the matching `python3.X-venv` package.
+
+Clone the repository and install it in editable mode with the `dev` extra, which includes the test, lint and type-checking tools used by the pre-commit hooks (black, isort, flake8, mypy, pytest, pre-commit):
+
+```bash
+git clone https://github.com/linkedin/TE2Rules.git
+cd TE2Rules
+python3.12 -m venv .venv    # or python3.11
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+pip install -e '.[dev]'
+pre-commit install
+```
+
+`requirements-dev.txt` pins tested versions of all runtime and development dependencies, so everyone gets the same environment. `requirements.txt` pins just the runtime dependencies. These pins only install cleanly on Python 3.11 and 3.12. On other Python versions, skip the `pip install -r requirements-dev.txt` step to get the latest versions allowed by `setup.cfg`. Those versions are not pinned, so they can change over time.
+
+Use a regular CPython interpreter, not a wrapper script around one. pre-commit copies the interpreter into its hook environments, and a wrapper script fails there with `error while loading shared libraries`.
+
+Run the tests and checks with:
+
+```bash
+pytest
+pre-commit run --all-files
+```
+
+`pre-commit` runs black, isort, flake8, mypy and pytest. black, isort and flake8 run in isolated environments that pre-commit downloads from GitHub on first use. mypy and pytest run from your active environment, so keep the virtual environment activated when running `pre-commit` or committing (including commits made from an IDE).
+
 ## Documentation
 
 The official documentation of TE2Rules can be found at [te2rules.readthedocs.io](https://te2rules.readthedocs.io/).
@@ -73,12 +102,12 @@ Here is a list of some applications of TE2Rules in high-stake domains like healt
 
 ## For reproducing results in the paper
 
-Run the follwing python scripts to generate the results in the [paper](https://arxiv.org/abs/2206.14359):
+Run the following python scripts from the repository root to generate the results in the [paper](https://arxiv.org/abs/2206.14359):
 
 ```bash
-python3 demo/demo/run_te2rules.py
-python3 demo/demo/run_defrag.py
-python3 demo/demo/run_intrees.py
+python3 demo/run_te2rules.py
+python3 demo/run_defrag.py
+python3 demo/run_intrees.py
 python3 plot_performance.py
 python3 plot_scalability.py
 ```
