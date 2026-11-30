@@ -438,8 +438,9 @@ class RandomForest:
         """
         Method to apply thresholding function on the score of the model
         to convert the score to the binary class label.
+        A score of exactly 0.5 is labelled 0, like scikit-learn and xgboost.
         """
-        if value >= 0.5:
+        if value > 0.5:
             thresholded_value = 1.0
         else:
             thresholded_value = 0.0
