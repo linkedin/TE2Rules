@@ -6,7 +6,8 @@ of te2rules have the necessary structure for explaining itself using rules.
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List
+import warnings
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
@@ -244,8 +245,32 @@ class XgboostXGBClassifierAdapter:
     """
 
     def __init__(self, xgb_model: XGBClassifier, feature_names: List[str]):
-        self.xgb_model_json = xgb_model.get_booster().get_dump(dump_format="json")
+        booster = xgb_model.get_booster()
+        self.xgb_model_json = booster.get_dump(dump_format="json")
         self.feature_names = feature_names
+
+        # When the model is trained on a DataFrame, the dump uses the
+        # training column names as split names instead of f<idx>.
+        # Map each name to its column position so it can be looked up.
+        booster_names = booster.feature_names
+        self.split_index: Optional[Dict[str, int]] = None
+        if booster_names is not None:
+            if len(booster_names) != len(feature_names):
+                raise ValueError(
+                    "Length of feature_names ("
+                    + str(len(feature_names))
+                    + ") does not match the number of features the "
+                    + "XGBoost model was trained on ("
+                    + str(len(booster_names))
+                    + ")"
+                )
+            if list(booster_names) != list(feature_names):
+                warnings.warn(
+                    "feature_names differ from the column names the XGBoost "
+                    + "model was trained on. Features are matched by position.",
+                    UserWarning,
+                )
+            self.split_index = {name: i for i, name in enumerate(booster_names)}
 
         self.bias = 0.0
         self.weight = 1.0
@@ -261,9 +286,18 @@ class XgboostXGBClassifierAdapter:
         if "leaf" in tree_dict:
             node = DecisionTree(LeafNode(value=float(tree_dict["leaf"])))
         else:
-            # Get feature index. Ex: feature-21 would be
+            # Get feature index. If the booster has feature names, the
+            # split is a column name. Otherwise feature-21 would be
             # represented as f21. Get index 21 from f21.
-            i = int(tree_dict["split"][1:])
+            split = tree_dict["split"]
+            if self.split_index is not None:
+                if split not in self.split_index:
+                    raise ValueError(
+                        "Unknown split feature " + repr(split) + " in XGBoost dump"
+                    )
+                i = self.split_index[split]
+            else:
+                i = int(split[1:])
 
             # XGBoost and Scikit Learn treat splits differently.
             # Scikit Learn uses left node for f1 <= threshold while
