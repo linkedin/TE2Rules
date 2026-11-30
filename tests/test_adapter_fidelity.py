@@ -32,10 +32,20 @@ MODEL_PARAMS = [
         {"max_depth": 2, "n_estimators": 30, "learning_rate": 0.01},
         id="xgb-low-lr",
     ),
+    pytest.param(
+        "xgb",
+        {"max_depth": 3, "n_estimators": 10, "base_score": 0.2},
+        id="xgb-base-score",
+    ),
     pytest.param("xgbrf", {"max_depth": 1, "n_estimators": 1}, id="xgbrf-stump"),
     pytest.param("xgbrf", {"max_depth": 3, "n_estimators": 10}, id="xgbrf-depth3"),
     pytest.param(
         "xgbrf", {"max_depth": 6, "n_estimators": 100}, id="xgbrf-depth6-100trees"
+    ),
+    pytest.param(
+        "xgbrf",
+        {"max_depth": 3, "n_estimators": 10, "base_score": 0.2},
+        id="xgbrf-base-score",
     ),
 ]
 

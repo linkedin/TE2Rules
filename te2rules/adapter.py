@@ -272,7 +272,12 @@ class XgboostXGBClassifierAdapter:
                 )
             self.split_index = {name: i for i, name in enumerate(booster_names)}
 
-        self.bias = 0.0
+        # XGBoost adds logit(base_score) to the sum of the tree leaves
+        # before applying the sigmoid. The config stores base_score
+        # as a string (e.g. "2E-1").
+        config = json.loads(booster.save_config())
+        base_score = float(config["learner"]["learner_model_param"]["base_score"])
+        self.bias = float(np.log(base_score / (1 - base_score)))
         self.weight = 1.0
         self.activation = "sigmoid"
 
