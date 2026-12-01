@@ -21,6 +21,7 @@ from te2rules.adapter import (
     ScikitGradientBoostingClassifierAdapter,
     ScikitRandomForestClassifierAdapter,
     XgboostXGBClassifierAdapter,
+    check_binary_classifier,
 )
 from te2rules.rule import Rule, Term, parse_rule, terms_mask
 from te2rules.tree import RandomForest
@@ -80,6 +81,10 @@ class ModelExplainer:
             RandomForestClassifier and xgboost's XGBClassifier are supported.
 
         ValueError:
+            when `model` was not trained on exactly 2 classes.
+            Only binary classifiers are supported.
+
+        ValueError:
             when `feature_name` list contains a name that is not a string,
             contains " & " or appears more than once.
 
@@ -109,6 +114,8 @@ class ModelExplainer:
             logging.basicConfig(format="%(message)s", level=logging.DEBUG)
         else:
             logging.basicConfig(format="%(message)s")
+
+        check_binary_classifier(model)
 
         if isinstance(model, GradientBoostingClassifier):
             self.random_forest = ScikitGradientBoostingClassifierAdapter(

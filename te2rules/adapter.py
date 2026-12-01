@@ -17,6 +17,23 @@ from xgboost import XGBClassifier
 from te2rules.tree import DecisionTree, LeafNode, RandomForest, TreeNode
 
 
+def check_binary_classifier(model: Any) -> None:
+    """
+    Function to check that a trained classifier was trained on exactly
+    2 classes. Raises ValueError otherwise. Only binary classifiers are
+    supported by te2rules.
+    """
+    classes = getattr(model, "classes_", None)
+    if classes is not None and len(classes) != 2:
+        raise ValueError(
+            "Only binary classifiers are supported. But the model was "
+            + "trained on "
+            + str(len(classes))
+            + " classes: "
+            + str(list(classes))
+        )
+
+
 class ScikitGradientBoostingClassifierAdapter:
     """
     Class to convert sklearn.ensemble.GradientBoostingClassifier
@@ -30,6 +47,7 @@ class ScikitGradientBoostingClassifierAdapter:
     def __init__(
         self, scikit_forest: GradientBoostingClassifier, feature_names: List[str]
     ):
+        check_binary_classifier(scikit_forest)
         self.feature_names = feature_names
 
         n0, n1 = scikit_forest.init_.class_prior_
@@ -77,6 +95,7 @@ class ScikitRandomForestClassifierAdapter:
     """
 
     def __init__(self, scikit_forest: RandomForestClassifier, feature_names: List[str]):
+        check_binary_classifier(scikit_forest)
         self.feature_names = feature_names
 
         self.bias = 0.0
@@ -180,6 +199,18 @@ class ScikitDecisionTreeClassifierAdapter:
     """
 
     def __init__(self, scikit_tree: DecisionTreeClassifier, feature_names: List[str]):
+        check_binary_classifier(scikit_tree)
+        # value has shape (num_nodes, num_outputs, num_classes)
+        value_shape = scikit_tree.tree_.value.shape
+        if value_shape[1] != 1 or value_shape[2] != 2:
+            raise ValueError(
+                "Only binary classification trees with a single output are "
+                + "supported. But found a tree with "
+                + str(value_shape[1])
+                + " outputs and "
+                + str(value_shape[2])
+                + " classes"
+            )
         self.feature_names = feature_names
 
         self.feature_indices = scikit_tree.tree_.feature
@@ -190,9 +221,6 @@ class ScikitDecisionTreeClassifierAdapter:
 
         value = []
         for i in range(len(scikit_tree.tree_.value)):
-            assert len(scikit_tree.tree_.value[i]) == 1  # binary classification
-            assert len(scikit_tree.tree_.value[i][0]) == 2  # binary classification
-
             prob_0 = scikit_tree.tree_.value[i][0][0]
             prob_1 = scikit_tree.tree_.value[i][0][1]
             value.append(prob_1 / (prob_0 + prob_1))
@@ -245,7 +273,18 @@ class XgboostXGBClassifierAdapter:
     """
 
     def __init__(self, xgb_model: XGBClassifier, feature_names: List[str]):
+        check_binary_classifier(xgb_model)
         booster = xgb_model.get_booster()
+        config = json.loads(booster.save_config())
+        # The adapter applies a sigmoid to the sum of the tree leaves,
+        # which is only the model's score for the binary:logistic objective.
+        objective = config["learner"]["objective"]["name"]
+        if objective != "binary:logistic":
+            raise ValueError(
+                "Only XGBoost models with the binary:logistic objective are "
+                + "supported. But found objective: "
+                + str(objective)
+            )
         self.xgb_model_json = booster.get_dump(dump_format="json")
         self.feature_names = feature_names
 
@@ -275,7 +314,6 @@ class XgboostXGBClassifierAdapter:
         # XGBoost adds logit(base_score) to the sum of the tree leaves
         # before applying the sigmoid. The config stores base_score
         # as a string (e.g. "2E-1").
-        config = json.loads(booster.save_config())
         base_score = float(config["learner"]["learner_model_param"]["base_score"])
         self.bias = float(np.log(base_score / (1 - base_score)))
         self.weight = 1.0
