@@ -9,10 +9,9 @@ implementation of TE2Rules Algorithm described in the paper:
 from __future__ import annotations
 
 import logging
-import re
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-import pandas as pd
+import numpy as np
 import sklearn
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from tqdm import tqdm
@@ -23,7 +22,7 @@ from te2rules.adapter import (
     ScikitRandomForestClassifierAdapter,
     XgboostXGBClassifierAdapter,
 )
-from te2rules.rule import Rule
+from te2rules.rule import Rule, Term, parse_rule, terms_mask
 from te2rules.tree import RandomForest
 
 log = logging.getLogger()
@@ -60,8 +59,9 @@ class ModelExplainer:
             The trained Tree Ensemble model to be explained.
             The model is expected to be a binary classifier.
         feature_name: List[str]
-            List of feature names used by the `model`. Only alphanumeric characters and
-            underscores are allowed in feature names.
+            List of feature names used by the `model`, in the order of the columns
+            of the data. Feature names must be unique strings and must not
+            contain " & ", which separates the terms of a rule.
         verbose: bool, optional
             Optional boolean value to give more insights on the running of the
             explanation algorithm.
@@ -80,18 +80,30 @@ class ModelExplainer:
             RandomForestClassifier and xgboost's XGBClassifier are supported.
 
         ValueError:
-            when `feature_name` list contains a name that has any character other
-            than alphanumeric characters or underscore.
+            when `feature_name` list contains a name that is not a string,
+            contains " & " or appears more than once.
 
         """
         self.feature_names = feature_names
         for f in feature_names:
-            if re.search("[^a-zA-Z0-9_]", f):
+            if not isinstance(f, str):
                 raise ValueError(
-                    "Only alphanumeric characters and underscores are allowed "
-                    + "in feature names. But found feature name: "
-                    + str(f)
+                    "Feature names must be strings. But found feature name: " + repr(f)
                 )
+            if " & " in f:
+                raise ValueError(
+                    'Feature names must not contain " & ", which separates '
+                    + "the terms of a rule. But found feature name: "
+                    + repr(f)
+                )
+        if len(set(feature_names)) != len(feature_names):
+            duplicates = sorted(
+                set(f for f in feature_names if feature_names.count(f) > 1)
+            )
+            raise ValueError(
+                "Feature names must be unique. But found duplicate feature names: "
+                + str(duplicates)
+            )
 
         if verbose is True:
             logging.basicConfig(format="%(message)s", level=logging.DEBUG)
@@ -203,8 +215,22 @@ class ModelExplainer:
 
         self.rules = [str(r) for r in self.rule_builder.explain(X, y)]
         self.longer_rules = [str(r) for r in self.rule_builder.longer_rules]
+        self._rule_terms = {str(r): r.terms for r in self.rule_builder.longer_rules}
+        self._rule_terms.update(
+            {str(r): r.terms for r in self.rule_builder.solution_rules}
+        )
 
         return self.rules
+
+    def _get_terms(self, rule: str) -> List[Term]:
+        """
+        A method to get the terms of a rule string returned by explain().
+        Rule strings that were not returned by explain() are parsed.
+        """
+        rule_terms: Dict[str, List[Term]] = getattr(self, "_rule_terms", {})
+        if rule in rule_terms:
+            return rule_terms[rule]
+        return parse_rule(rule)
 
     def _prune_rules_by_dropping_terms(
         self,
@@ -238,40 +264,33 @@ class ModelExplainer:
             A List of pruned rule strings.
         """
 
-        def get_precision(
-            query_rule: str, data: List[List[float]], label: List[int]
-        ) -> float:
-            precision = 0.0
-            df = pd.DataFrame(data, columns=self.feature_names)
-            support = df.query(query_rule).index.tolist()
-            y_rule: List[int] = [0] * len(df)
-            for i in support:
-                y_rule[i] = 1
-                if label[i] == 1:
-                    precision = precision + 1
-            precision = precision / len(support)
-            return precision
+        data = _to_array(X, self.feature_names)
+        labels = np.asarray(y)
+        feature_index = _feature_index(self.feature_names)
 
-        def drop_clause(
-            clauses: List[str],
-            data: List[List[float]],
-            label: List[int],
-            min_precision: float,
-        ) -> List[List[str]]:
+        def get_precision(terms: List[Term]) -> float:
+            support = terms_mask(terms, data, feature_index)
+            if not support.any():
+                return 0.0
+            return float((labels[support] == 1).mean())
+
+        def drop_clause(clauses: List[Term], min_precision: float) -> List[List[Term]]:
             dropped = []
             for c in clauses:
                 pruned_clauses = clauses[:]
                 pruned_clauses.remove(c)
-                pruned_query_rule = " & ".join(pruned_clauses)
-                if pruned_query_rule != "":
-                    precision = get_precision(pruned_query_rule, data, label)
+                if len(pruned_clauses) > 0:
+                    precision = get_precision(pruned_clauses)
                     if precision >= min_precision:
                         dropped.append(pruned_clauses)
             return dropped
 
+        def to_str(terms: List[Term]) -> str:
+            return " & ".join(str(t) for t in terms)
+
         pruned_rules_str = []
         for i in range(len(rules)):
-            shorter_rules = [rules[i].decision_rule]
+            shorter_rules = [rules[i].terms]
             shorter_rules_str = [str(rules[i])]
 
             while len(shorter_rules) > 0:
@@ -280,17 +299,15 @@ class ModelExplainer:
                 shorter_rules = []
                 shorter_rules_str = []
                 for c in shorter_rules_backup:
-                    for r in drop_clause(c, X, y, min_precision):
-                        if " & ".join(r) not in shorter_rules_str:
+                    for r in drop_clause(c, min_precision):
+                        if to_str(r) not in shorter_rules_str:
                             shorter_rules.append(r)
-                            shorter_rules_str.append(" & ".join(r))
+                            shorter_rules_str.append(to_str(r))
 
             shorter_rules = shorter_rules_backup
             shorter_rules_str = shorter_rules_str_backup
             shorter_rules_len = [len(r) for r in shorter_rules]
-            shorter_rules_precision = [
-                get_precision(r, X, y) for r in shorter_rules_str
-            ]
+            shorter_rules_precision = [get_precision(r) for r in shorter_rules]
 
             index = 0
             for j in range(len(shorter_rules)):
@@ -333,8 +350,7 @@ class ModelExplainer:
             when called before calling explain()
         """
         try:
-            df = pd.DataFrame(X, columns=self.feature_names)
-            y_rules = self.rule_builder.apply(df)
+            y_rules = self.rule_builder.apply(X)
         except AttributeError:
             raise AttributeError(
                 "rules to explain the tree ensemble are not set. "
@@ -372,8 +388,7 @@ class ModelExplainer:
         >>> (fidelity, fidelity_pos, fidelity_neg) = model_explainer.get_fidelity()
         """
         if (X is not None) and (y is not None):
-            df = pd.DataFrame(X, columns=self.feature_names)
-            y_rules = self.rule_builder.apply(df)
+            y_rules = self.rule_builder.apply(X)
             fidelity_positives = 0.0
             fidelity_negatives = 0.0
             positives = 0.0 + 1e-6
@@ -431,7 +446,8 @@ class ModelExplainer:
         list of explaining rules for each instance, with each explanation presented
         as a list of rules each of which can independently explain the instance.
         """
-        dataframe = pd.DataFrame(X, columns=self.feature_names)
+        data = _to_array(X, self.feature_names)
+        feature_index = _feature_index(self.feature_names)
         if explore_all_rules is True:
             rules = self.longer_rules
         else:
@@ -439,11 +455,11 @@ class ModelExplainer:
 
         rule_support = []
         for r in rules:
-            support = dataframe.query(str(r)).index.tolist()
-            rule_support.append(support)
+            mask = terms_mask(self._get_terms(r), data, feature_index)
+            rule_support.append(np.flatnonzero(mask).tolist())
 
         selected_rules: List[List[str]] = []
-        for i in range(len(dataframe)):
+        for i in range(len(data)):
             selected_rules.append([])
         for i in range(len(rule_support)):
             for j in rule_support[i]:
@@ -893,42 +909,43 @@ class RuleBuilder:
         "f1 < 10 and f1 < 5" is shortened to "f1 < 5"
         """
         for i in range(len(rules)):
-            pred_dict = {}
-            for pred in rules[i].decision_rule:
-                f, op, val = pred.split()
-                # compare thresholds as numbers, keep the string for output
-                num = float(val)
+            term_dict: Dict[Tuple[str, str], Term] = {}
+            for term in rules[i].terms:
                 # determine direction of op
-                op_type = "equal"
-                if op in ("<", "<="):
+                if term.op in ("<", "<="):
                     op_type = "less than"
-                elif op in (">", ">="):
-                    op_type = "greater than"
-                # store value if haven't seen (f, op_type)
-                if (f, op_type) not in pred_dict:
-                    pred_dict[(f, op_type)] = (op, val, num)
-                # otherwise, combine rules
                 else:
-                    old_op, _, old_num = pred_dict[(f, op_type)]
-                    if (old_op == "<=" and op == "<" and num == old_num) or (
-                        old_op == ">=" and op == ">" and num == old_num
+                    op_type = "greater than"
+                key = (term.feature, op_type)
+                # store term if haven't seen (feature, op_type)
+                if key not in term_dict:
+                    term_dict[key] = term
+                # otherwise, keep the tighter term
+                else:
+                    old = term_dict[key]
+                    if (
+                        old.op == "<="
+                        and term.op == "<"
+                        and term.threshold == old.threshold
+                    ) or (
+                        old.op == ">="
+                        and term.op == ">"
+                        and term.threshold == old.threshold
                     ):
-                        pred_dict[(f, op_type)] = (op, val, num)
-                    elif (op_type == "less than" and num < old_num) or (
-                        op_type == "greater than" and num > old_num
-                    ):
-                        pred_dict[(f, op_type)] = (op, val, num)
-            # make shorter rule from predicate list
-            final_rule = []
-            for (f, _), (op, val, _) in pred_dict.items():
-                final_rule.append((" ").join([f, op, val]))
-            rules[i].decision_rule = final_rule
+                        term_dict[key] = term
+                    elif (
+                        op_type == "less than" and term.threshold < old.threshold
+                    ) or (op_type == "greater than" and term.threshold > old.threshold):
+                        term_dict[key] = term
+            # make shorter rule from the kept terms
+            rules[i].decision_rule = list(term_dict.values())
         return rules
 
-    def apply(self, df: pd.DataFrame) -> List[int]:
+    def apply(self, X: Any) -> List[int]:
         """
         A method to apply rules found by the explain() method
-        on a given pandas dataframe. Any data that satisfies at least
+        on given 2d input data, with columns in the order of the feature names
+        of the tree ensemble. Any data that satisfies at least
         one rule from the rule list found by the explain() is labelled
         as belonging to the positive class. All other data is labelled
         as belonging to the negative class.
@@ -941,16 +958,14 @@ class RuleBuilder:
                 "rules to explain the tree ensemble are not set. "
                 + "Call explain() before calling apply()"
             )
-        coverage: Set[int] = set()
+        feature_names = self.random_forest.feature_names
+        data = _to_array(X, feature_names)
+        feature_index = _feature_index(feature_names)
+        coverage = np.zeros(len(data), dtype=bool)
         for r in self.solution_rules:
-            support = df.query(str(r)).index.tolist()
-            coverage = coverage.union(set(support))
+            coverage |= r.mask(data, feature_index)
 
-        y_rules: List[int] = [0] * len(df)
-        for i in coverage:
-            y_rules[i] = 1
-
-        return y_rules
+        return [int(v) for v in coverage]
 
     def _get_join_indices(self, rules: List[Rule]) -> List[Tuple[int, int]]:
         """
@@ -1063,3 +1078,28 @@ class RuleBuilder:
                 pruned_rules.append(rules[i])
 
         return pruned_rules
+
+
+def _feature_index(feature_names: Sequence[str]) -> Dict[str, int]:
+    """
+    A function to map each feature name to its column in the data.
+    """
+    return {name: i for i, name in enumerate(feature_names)}
+
+
+def _to_array(X: Any, feature_names: Sequence[str]) -> np.ndarray:
+    """
+    A function to convert 2d input data to a 2d float numpy array,
+    checking that it has one column per feature.
+    """
+    data = np.asarray(X, dtype=float)
+    if len(data) == 0:
+        return data.reshape(0, len(feature_names))
+    if data.ndim != 2 or data.shape[1] != len(feature_names):
+        raise ValueError(
+            "X should be 2 dimensional with "
+            + str(len(feature_names))
+            + " columns, one per feature. But found shape "
+            + str(data.shape)
+        )
+    return data

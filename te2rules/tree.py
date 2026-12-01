@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-from te2rules.rule import Rule
+from te2rules.rule import Rule, Term
 
 
 class Node:
@@ -45,17 +45,23 @@ class TreeNode(Node):
     def __str__(self) -> str:
         return self.node_name
 
-    def get_left_clause(self) -> str:
+    def get_left_term(self) -> Term:
         if self.equality_on_left is True:
-            return self.node_name + " <= " + str(self.threshold)
+            return Term(self.node_name, "<=", self.threshold)
         else:
-            return self.node_name + " < " + str(self.threshold)
+            return Term(self.node_name, "<", self.threshold)
+
+    def get_right_term(self) -> Term:
+        if self.equality_on_left is True:
+            return Term(self.node_name, ">", self.threshold)
+        else:
+            return Term(self.node_name, ">=", self.threshold)
+
+    def get_left_clause(self) -> str:
+        return str(self.get_left_term())
 
     def get_right_clause(self) -> str:
-        if self.equality_on_left is True:
-            return self.node_name + " > " + str(self.threshold)
-        else:
-            return self.node_name + " >= " + str(self.threshold)
+        return str(self.get_right_term())
 
 
 class LeafNode(Node):
@@ -117,9 +123,10 @@ class DecisionTree:
             raise ValueError("Node has to be LeafNode or TreeNode")
         return string_rep
 
-    def _propagate_decision_rule(self, decision_rule: List[str]) -> None:
+    def _propagate_decision_rule(self, decision_rule: List[Term]) -> None:
         """
-        Decision rule stands for the list of decisions made to reach the current node.
+        Decision rule stands for the list of decisions (terms) made to reach
+        the current node.
         Example:
         ['f1 < 0.2', 'f3 > 0.5'] can be the decisions made to reach the current node.
 
@@ -137,9 +144,9 @@ class DecisionTree:
             if (self.left is None) or (self.right is None):
                 raise ValueError("TreeNode cannot have None as children")
             else:
-                left_decision_rule = decision_rule + [self.node.get_left_clause()]
+                left_decision_rule = decision_rule + [self.node.get_left_term()]
                 self.left._propagate_decision_rule(left_decision_rule)
-                right_decision_rule = decision_rule + [self.node.get_right_clause()]
+                right_decision_rule = decision_rule + [self.node.get_right_term()]
                 self.right._propagate_decision_rule(right_decision_rule)
         else:
             raise ValueError("Node has to be LeafNode or TreeNode")
@@ -264,7 +271,7 @@ class DecisionTree:
         """
         rules = rules + [
             Rule(
-                decision_rule=sorted(self.decision_rule),
+                decision_rule=sorted(self.decision_rule, key=str),
                 decision_support=self.decision_support,
                 identity=[str(tree_id) + "_" + str(node_id)],
             )

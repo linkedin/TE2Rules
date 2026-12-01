@@ -4,15 +4,104 @@ This file defines the rule object used in explaining te2rules tree ensemble mode
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Union
+
+import numpy as np
+
+OPERATORS = ("<=", "<", ">", ">=")
+
+
+@dataclass(frozen=True)
+class Term:
+    """
+    This class defines a term of a rule: a comparison of one feature
+    with a threshold, such as "f1 <= 0.5".
+    The term consists of:
+    1) Feature: The name of the feature.
+    2) Operator: One of "<=", "<", ">" and ">=".
+    3) Threshold: The value the feature is compared with.
+
+    Terms are evaluated using the feature values directly, so feature names
+    can contain any characters. The string form is only used for display.
+    """
+
+    feature: str
+    op: str
+    threshold: float
+
+    def __post_init__(self) -> None:
+        if self.op not in OPERATORS:
+            raise ValueError(
+                "Operator of a term must be one of "
+                + str(OPERATORS)
+                + ". But found operator: "
+                + str(self.op)
+            )
+        object.__setattr__(self, "threshold", float(self.threshold))
+
+    def __str__(self) -> str:
+        return self.feature + " " + self.op + " " + str(self.threshold)
+
+    @staticmethod
+    def parse(term: str) -> Term:
+        """
+        This method creates a term from its string form, such as "f1 <= 0.5".
+        The operator and threshold are taken from the right, so the feature
+        name may contain spaces.
+        """
+        parts = term.rsplit(" ", 2)
+        if len(parts) != 3:
+            raise ValueError("Cannot parse term: " + repr(term))
+        feature, op, threshold = parts
+        return Term(feature=feature, op=op, threshold=float(threshold))
+
+    def mask(self, data: np.ndarray, feature_index: Dict[str, int]) -> np.ndarray:
+        """
+        This method returns a boolean mask of the rows of the 2d array data
+        that satisfy the term. feature_index maps feature names to columns.
+        """
+        column = data[:, feature_index[self.feature]]
+        if self.op == "<=":
+            return column <= self.threshold
+        if self.op == "<":
+            return column < self.threshold
+        if self.op == ">":
+            return column > self.threshold
+        return column >= self.threshold
+
+
+def parse_rule(rule: str) -> List[Term]:
+    """
+    This method creates the list of terms from the string form of a rule,
+    such as "f1 <= 0.5 & f2 > 1.0".
+    """
+    if rule == "":
+        return []
+    return [Term.parse(term) for term in rule.split(" & ")]
+
+
+def terms_mask(
+    terms: Sequence[Term], data: np.ndarray, feature_index: Dict[str, int]
+) -> np.ndarray:
+    """
+    This method returns a boolean mask of the rows of the 2d array data
+    that satisfy all the terms (the conjunction of the terms).
+    """
+    mask = np.ones(len(data), dtype=bool)
+    for term in terms:
+        mask &= term.mask(data, feature_index)
+    return mask
 
 
 class Rule:
     """
     This class defines the rule object used in explaining te2rules tree ensemble models.
     The rule object consists of:
-    1) Terms: A list of terms whose conjunction gives us the rule.
-        The terms are sorted by alphabetical order.
+    1) Terms: A list of terms (te2rules.rule.Term) whose conjunction
+        gives us the rule. The terms are sorted by their string form.
+        decision_rule gives the string form of the terms. Rules can also be
+        created from term strings such as "f1 <= 0.5".
     2) Support: A list of indices of data records satisfying the rule.
     3) Identity: A list of k-tree node combinations that result in the rule.
         Each tree node is represented by tree_id + underscore + node_id.
@@ -26,9 +115,12 @@ class Rule:
     """
 
     def __init__(
-        self, decision_rule: List[str], decision_support: List[int], identity: List[str]
+        self,
+        decision_rule: Sequence[Union[str, Term]],
+        decision_support: List[int],
+        identity: List[str],
     ):
-        self.decision_rule = decision_rule
+        self.decision_rule = decision_rule  # type: ignore[assignment]
         self.decision_support = decision_support
         self.identity = identity
 
@@ -38,12 +130,33 @@ class Rule:
                 + "that produce this rule. Identity list cannot be empty"
             )
 
+    @property
+    def decision_rule(self) -> List[str]:
+        """
+        The string form of the terms of the rule.
+        """
+        return [str(term) for term in self.terms]
+
+    @decision_rule.setter
+    def decision_rule(self, decision_rule: Sequence[Union[str, Term]]) -> None:
+        self.terms = [
+            Term.parse(term) if isinstance(term, str) else term
+            for term in decision_rule
+        ]
+
     def __str__(self) -> str:
         """
         Method to return the string represenation of the rule.
         """
         string_rep = " & ".join(self.decision_rule)
         return string_rep
+
+    def mask(self, data: np.ndarray, feature_index: Dict[str, int]) -> np.ndarray:
+        """
+        This method returns a boolean mask of the rows of the 2d array data
+        that satisfy the rule. feature_index maps feature names to columns.
+        """
+        return terms_mask(self.terms, data, feature_index)
 
     def create_identity_map(self) -> None:
         """
@@ -176,7 +289,7 @@ class Rule:
         else:
             return False
 
-    def _join_rule(self, rule: Rule) -> List[str]:
+    def _join_rule(self, rule: Rule) -> List[Term]:
         """
         This method creates the terms of a new rule resulting from
         joining (or conjunction of) the existing rule with another rule.
@@ -184,8 +297,8 @@ class Rule:
         The resulting rule's term consists of terms present in either the
         first rule or the second rule or both.
         """
-        decision_rule = list(set(self.decision_rule).union(set(rule.decision_rule)))
-        return sorted(decision_rule)
+        terms = set(self.terms).union(set(rule.terms))
+        return sorted(terms, key=str)
 
     def _join_support(self, rule: Rule) -> List[int]:
         """
