@@ -2,8 +2,9 @@
 This file contains regression tests for issues reported on GitHub
 and bugs found during review. Each test reproduces one failure.
 """
-from typing import Any, Callable, List
+from typing import Any, Callable, List, Tuple
 
+import pandas as pd
 import pytest
 from sklearn.datasets import make_classification
 from sklearn.ensemble import GradientBoostingClassifier
@@ -176,3 +177,135 @@ def test_xgb_non_logistic_objective_is_rejected() -> None:
         XgboostXGBClassifierAdapter(model, ["f0", "f1", "f2", "f3"])
     with pytest.raises(ValueError, match="binary:logistic objective"):
         ModelExplainer(model=model, feature_names=["f0", "f1", "f2", "f3"])
+
+
+def train_named_columns_model(
+    named_columns_dataset: Tuple[str, Any, List[int], List[str]],
+    model_factory: Callable[..., Any],
+) -> Tuple[Any, Any, List[int], List[str]]:
+    """
+    Trains XGB on the named_columns DataFrame. Returns the model,
+    the DataFrame, the model predictions and the feature names.
+    """
+    _, x, y, feature_names = named_columns_dataset
+    model = model_factory("xgb", x, y, {"max_depth": 2, "n_estimators": 3})
+    model_pred = [int(v) for v in model.predict(x)]
+    return model, x, model_pred, feature_names
+
+
+@pytest.mark.parametrize("rows", [slice(None), slice(100, None)], ids=["all", "slice"])
+def test_explain_dataframe_input(
+    rows: slice,
+    named_columns_dataset: Tuple[str, Any, List[int], List[str]],
+    model_factory: Callable[..., Any],
+) -> None:
+    """
+    Regression test for #2 and #5: explain() on a DataFrame, or on a slice
+    of one whose index doesn't start at 0, gives the same rules as on a list.
+    """
+    model, x, model_pred, feature_names = train_named_columns_model(
+        named_columns_dataset, model_factory
+    )
+    x_rows = x.iloc[rows]
+    y_rows = model_pred[rows]
+
+    list_explainer = ModelExplainer(model=model, feature_names=feature_names)
+    list_rules = list_explainer.explain(X=x_rows.values.tolist(), y=y_rows)
+    dataframe_explainer = ModelExplainer(model=model, feature_names=feature_names)
+    dataframe_rules = dataframe_explainer.explain(X=x_rows, y=y_rows)
+    assert dataframe_rules == list_rules
+
+
+@pytest.mark.parametrize("rows", [slice(None), slice(100, None)], ids=["all", "slice"])
+def test_dataframe_input_after_explain(
+    rows: slice,
+    named_columns_dataset: Tuple[str, Any, List[int], List[str]],
+    model_factory: Callable[..., Any],
+) -> None:
+    """
+    Regression test for #2 and #5: predict(), get_fidelity() and
+    explain_instance_with_rules() on a DataFrame, or on a slice of one,
+    give the same result as on a list.
+    """
+    model, x, model_pred, feature_names = train_named_columns_model(
+        named_columns_dataset, model_factory
+    )
+    model_explainer = ModelExplainer(model=model, feature_names=feature_names)
+    model_explainer.explain(X=x.values.tolist(), y=model_pred)
+    x_rows = x.iloc[rows]
+    x_rows_list = x_rows.values.tolist()
+    y_rows = model_pred[rows]
+
+    assert model_explainer.predict(x_rows) == model_explainer.predict(x_rows_list)
+    assert model_explainer.get_fidelity(x_rows, y_rows) == (
+        model_explainer.get_fidelity(x_rows_list, y_rows)
+    )
+    assert model_explainer.explain_instance_with_rules(x_rows) == (
+        model_explainer.explain_instance_with_rules(x_rows_list)
+    )
+
+
+def test_dataframe_columns_are_matched_by_name(
+    named_columns_dataset: Tuple[str, Any, List[int], List[str]],
+    model_factory: Callable[..., Any],
+) -> None:
+    """
+    Regression test: predict() on a DataFrame with its columns in a different
+    order than feature_names gives the same result as in the original order.
+    """
+    model, x, model_pred, feature_names = train_named_columns_model(
+        named_columns_dataset, model_factory
+    )
+    model_explainer = ModelExplainer(model=model, feature_names=feature_names)
+    model_explainer.explain(X=x.values.tolist(), y=model_pred)
+
+    reordered = x[feature_names[::-1]]
+    assert model_explainer.predict(reordered) == model_explainer.predict(x)
+
+
+def test_dataframe_with_unknown_column_is_rejected(
+    named_columns_dataset: Tuple[str, Any, List[int], List[str]],
+    model_factory: Callable[..., Any],
+) -> None:
+    """
+    Regression test: predict() on a DataFrame whose columns don't match
+    feature_names raises a ValueError instead of silently using the
+    columns by position.
+    """
+    model, x, model_pred, feature_names = train_named_columns_model(
+        named_columns_dataset, model_factory
+    )
+    model_explainer = ModelExplainer(model=model, feature_names=feature_names)
+    model_explainer.explain(X=x.values.tolist(), y=model_pred)
+
+    renamed = x.rename(columns={feature_names[0]: "not_a_feature"})
+    with pytest.raises(ValueError):
+        model_explainer.predict(renamed)
+
+
+def test_series_labels_and_extra_columns(
+    named_columns_dataset: Tuple[str, Any, List[int], List[str]],
+    model_factory: Callable[..., Any],
+) -> None:
+    """
+    Regression test for #2 and #5: explain() and get_fidelity() accept
+    labels as a pandas Series slice whose index doesn't start at 0, and
+    DataFrame columns that are not feature names are ignored.
+    """
+    model, x, model_pred, feature_names = train_named_columns_model(
+        named_columns_dataset, model_factory
+    )
+    x_rows = x.iloc[100:]
+    y_rows = model_pred[100:]
+    y_series = pd.Series(model_pred, index=x.index).iloc[100:]
+
+    list_explainer = ModelExplainer(model=model, feature_names=feature_names)
+    list_rules = list_explainer.explain(X=x_rows.values.tolist(), y=y_rows)
+
+    with_extra = x_rows.assign(extra_column=1.0)
+    series_explainer = ModelExplainer(model=model, feature_names=feature_names)
+    assert series_explainer.explain(X=with_extra, y=y_series) == list_rules
+    assert series_explainer.get_fidelity(with_extra, y_series) == (
+        list_explainer.get_fidelity(x_rows.values.tolist(), y_rows)
+    )
+    assert series_explainer.predict(with_extra) == list_explainer.predict(x_rows)

@@ -12,6 +12,7 @@ import logging
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
+import pandas as pd
 import sklearn
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from tqdm import tqdm
@@ -207,6 +208,8 @@ class ModelExplainer:
         >>> rules = model_explainer.explain(X=x_train, y=y_train_pred)
         """
 
+        X = _to_array(X, self.feature_names).tolist()
+        y = _to_list(y)
         if len(X) != len(y):
             raise ValueError("X and y should have the same length")
         for i in range(len(y)):
@@ -396,6 +399,7 @@ class ModelExplainer:
         """
         if (X is not None) and (y is not None):
             y_rules = self.rule_builder.apply(X)
+            y = _to_list(y)
             fidelity_positives = 0.0
             fidelity_negatives = 0.0
             positives = 0.0 + 1e-6
@@ -1098,7 +1102,19 @@ def _to_array(X: Any, feature_names: Sequence[str]) -> np.ndarray:
     """
     A function to convert 2d input data to a 2d float numpy array,
     checking that it has one column per feature.
+    The columns of a pandas DataFrame are matched to the features by name,
+    and its index is ignored. Other inputs are matched by position.
     """
+    if isinstance(X, pd.DataFrame):
+        missing = [f for f in feature_names if f not in X.columns]
+        if len(missing) > 0:
+            raise ValueError(
+                "X is a DataFrame, so its columns are matched to feature names. "
+                + "But these feature names are not columns of X: "
+                + str(missing)
+            )
+        selected: np.ndarray = X[list(feature_names)].to_numpy(dtype=float)
+        return selected
     data = np.asarray(X, dtype=float)
     if len(data) == 0:
         return data.reshape(0, len(feature_names))
@@ -1110,3 +1126,12 @@ def _to_array(X: Any, feature_names: Sequence[str]) -> np.ndarray:
             + str(data.shape)
         )
     return data
+
+
+def _to_list(y: Any) -> List[Any]:
+    """
+    A function to convert 1d labels (list, numpy array or pandas Series)
+    to a list, ignoring the index of a pandas Series.
+    """
+    labels: List[Any] = np.asarray(y).tolist()
+    return labels
